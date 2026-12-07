@@ -1,360 +1,144 @@
 # Enterprise Knowledge Intelligence Platform (RAG)
 
-An AI-powered knowledge intelligence platform that enables users to upload documents, ask natural-language questions, and receive context-aware answers grounded in relevant document content. Built using Retrieval-Augmented Generation (RAG), semantic search, FastAPI, ChromaDB, and a locally running Large Language Model (LLM).
+A full-stack Retrieval-Augmented Generation (RAG) prototype for uploading internal `.txt`, `.pdf`, and `.docx` documents, indexing overlapping text chunks in ChromaDB (`all-MiniLM-L6-v2`), retrieving context via hybrid vector + keyword Reciprocal Rank Fusion (`RRF_K = 60`), and generating grounded answers with source citations via local Ollama (`qwen2.5:0.5b`) and deterministic policy-rule handling.
 
-<p align="center">
-  <a href="https://github.com/ramritheesh">
-    <img src="https://img.shields.io/badge/GitHub-ramritheesh-181717?logo=github" alt="GitHub Profile: ramritheesh">
-  </a>
-  <a href="https://github.com/ramritheesh/enterprise-knowledge-rag">
-    <img src="https://img.shields.io/badge/Project-Enterprise%20Knowledge%20RAG-blue?logo=github" alt="Project Repository">
-  </a>
-  <img src="https://img.shields.io/badge/Python-3.13-blue?logo=python" alt="Python">
-  <img src="https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi" alt="FastAPI">
-  <img src="https://img.shields.io/badge/React-Frontend-61DAFB?logo=react" alt="React">
-  <img src="https://img.shields.io/badge/ChromaDB-Vector%20Database-purple" alt="ChromaDB">
-  <img src="https://img.shields.io/badge/Ollama-Local%20LLM-black" alt="Ollama">
-</p>
+![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi&logoColor=white)
+![ChromaDB](https://img.shields.io/badge/ChromaDB-Vector%20Store-purple)
+![SentenceTransformers](https://img.shields.io/badge/Embeddings-all--MiniLM--L6--v2-FF9D00)
+![Ollama](https://img.shields.io/badge/Ollama-qwen2.5%3A0.5b-111111)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 
-<p align="center">
-  <strong>Developer:</strong> <a href="https://github.com/ramritheesh">Ram Ritheesh (@ramritheesh)</a> ·
-  <a href="https://github.com/ramritheesh/enterprise-knowledge-rag">View Project Repository</a>
-</p>
+> **Default Branch Note:** This repository currently uses **`master`** as its default branch.
 
 ---
-
-## Table of Contents
-
-- [Overview](#overview)
-- [Problem Statement](#problem-statement)
-- [Key Features](#key-features)
-- [Screenshots](#screenshots)
-- [System Architecture](#system-architecture)
-- [Technology Stack](#technology-stack)
-- [How It Works](#how-it-works)
-- [Project Structure](#project-structure)
-- [Prerequisites](#prerequisites)
-- [Installation and Setup](#installation-and-setup)
-- [API Endpoints](#api-endpoints)
-- [Testing and Evaluation](#testing-and-evaluation)
-- [Security and Validation](#security-and-validation)
-- [Future Improvements](#future-improvements)
-- [Learning Outcomes](#learning-outcomes)
-- [Author](#author)
-- [License](#license)
-
----
-
-## Overview
-
-The Enterprise Knowledge Intelligence Platform is a full-stack Generative AI application designed to make information stored in documents easier to access.
-
-Traditional document search often requires users to open multiple files and manually locate relevant information. This project addresses that problem by combining semantic search with a language model to provide answers based on retrieved document content.
-
-Users can upload PDF, DOCX, and TXT documents, ask questions in natural language, and review answers alongside their supporting source passages. The application uses a local language model through Ollama, allowing inference to run locally without requiring a hosted LLM API for answer generation.
-
-**GitHub Profile:** [github.com/ramritheesh](https://github.com/ramritheesh)  
-**Project Repository:** [enterprise-knowledge-rag](https://github.com/ramritheesh/enterprise-knowledge-rag)
 
 ## Problem Statement
 
-Organizations store policies, reports, manuals, and other important information across multiple documents. Finding a specific answer can be time-consuming, particularly when documents are lengthy or contain overlapping information.
+Searching across HR handbooks and operational documents manually is slow, while ungrounded LLM prompts easily fabricate leave rules or cite nonexistent sections. This prototype ingests local documents into ChromaDB, combines semantic vector search with keyword overlap via Reciprocal Rank Fusion, applies abstention thresholds when evidence is weak, and returns source snippets alongside generated answers.
 
-The objective of this project is to build a knowledge assistant that can:
+---
 
-- Process and index uploaded documents.
-- Retrieve semantically relevant content for a user question.
-- Generate answers using the retrieved context.
-- Display source passages to help users verify the answers.
-- Provide an interface to upload, view, and delete documents.
+## Key Features (Verified in Code)
 
-## Key Features
+- **Document Ingestion & Validation (`app/main.py`, `app/ingestion/loader.py`):** Accepts `.txt` (UTF-8), `.pdf` (`pypdf`), and `.docx` (`python-docx`, including tables) up to `2 MB` (`MAX_FILE_SIZE`), sanitizes uploaded filenames, blocks duplicate filenames (`409`), and rolls back failed uploads/deletions across disk and ChromaDB.
+- **Text Chunking & Embeddings (`app/ingestion/vector_store.py`, `app/ingestion/chunker.py`):** `app/ingestion/vector_store.py` overrides `chunker.py`'s function defaults (`chunk_size=500`, `overlap=50`) with the active runtime configuration `CHUNK_SIZE = 150` characters and `CHUNK_OVERLAP = 30` characters, and embeds chunks via `SentenceTransformerEmbeddingFunction(model_name="all-MiniLM-L6-v2")` in ChromaDB cosine space (`hnsw:space: cosine`).
+- **Implemented Hybrid Search with RRF (`app/ingestion/hybrid_search.py`, `vector_store.py`):** Combines top ChromaDB cosine vector results with token-overlap `keyword_search` via `reciprocal_rank_fusion` (`RRF_K = 60`) in `hybrid_search_documents()`, invoked by `answer.py:_retrieve_documents()`.
+- **Deterministic Leave-Policy Rules & Ollama Generation (`app/generation/answer.py`):**
+  - Intercepts work-from-home allowance queries (`ABSTENTION_ANSWER`) and 8 explicit `Acme_Employee_Leave_Policy` query patterns (`_answer_from_explicit_policy`, `PARENTAL_LEAVE_ANSWER`, `REMOTE_WORK_ANSWER`) deterministically in Python without invoking Ollama.
+  - For general queries, filters matches by semantic cosine distance (`MAX_DISTANCE = 0.55`, `MAX_DISTANCE_GAP = 0.20`, up to `MAX_CONTEXT_CHUNKS = 3`) and sends the prompt to local Ollama (`http://localhost:11434/api/chat`, `qwen2.5:0.5b`, `temperature=0`), returning deduplicated source passages.
+- **No Cross-Encoder Reranker:** Ranking relies strictly on ChromaDB cosine distances, keyword overlap, and RRF (`RRF_K = 60`); no dedicated reranking model is implemented.
+- **React UI (`frontend/src/App.jsx`):** Connects to `http://127.0.0.1:8000` for document upload, listing, deletion, and RAG question answering.
 
-### 1. Document Ingestion
+---
 
-- Supports PDF, DOCX, and TXT documents.
-- Extracts text from uploaded files.
-- Splits extracted content into smaller chunks for retrieval.
-- Generates embeddings for semantic search.
-- Stores document chunks and metadata in ChromaDB.
+## System Architecture
 
-### 2. Semantic Search
+```mermaid
+flowchart TD
+    UI["React 19 + Vite UI (frontend/)"] -->|REST JSON / Multipart| API["FastAPI Backend (app/main.py)"]
+    API -->|Extract TXT / PDF / DOCX| Loader["loader.py + chunker.py (150 chars / 30 overlap)"]
+    Loader --> DB[("ChromaDB: data/chroma_db + all-MiniLM-L6-v2")]
 
-- Uses Sentence Transformers to generate text embeddings.
-- Retrieves relevant passages based on semantic similarity rather than relying only on exact keyword matches.
-- Supports configurable retrieval limits through the question-answering API.
-
-### 3. Retrieval-Augmented Generation (RAG)
-
-- Retrieves relevant document chunks before generating an answer.
-- Uses retrieved context to help the language model answer questions.
-- Uses Qwen 2.5 through Ollama for local LLM inference.
-- Returns source passages alongside the generated response.
-
-### 4. Interactive Knowledge Assistant
-
-- Provides a React-based chat interface.
-- Allows users to ask questions about indexed documents.
-- Displays generated answers and supporting sources.
-- Includes suggested questions to help users get started.
-
-### 5. Knowledge Library
-
-- Lists uploaded documents and their indexing status.
-- Displays document metadata such as file type and size.
-- Supports uploading and deleting documents through the interface.
-- Connects to the FastAPI backend for document management.
-
-### 6. Testing and Evaluation
-
-- Includes automated tests for core application functionality.
-- Includes scripts to evaluate retrieval quality and answer quality.
-- Tests important document ingestion, search, and API workflows.
+    API -->|POST /ask| Ret["hybrid_search_documents()"]
+    DB -->|Cosine Search + Keyword Overlap| RRF["Reciprocal Rank Fusion (RRF_K = 60)"]
+    RRF --> Rules{"Deterministic Policy & Distance Gate"}
+    Rules -->|Explicit Policy Match / Undefined Topic| Direct["Direct Rule Response or Abstention"]
+    Rules -->|Best Distance <= 0.55| Ollama["Ollama API (qwen2.5:0.5b @ localhost:11434)"]
+    Ollama --> Resp["Answer + Deduplicated Sources"]
+```
 
 ---
 
 ## Screenshots
 
 ### Application Dashboard
-
-![Enterprise Knowledge Intelligence Platform Dashboard](https://github.com/ramritheesh/enterprise-knowledge-rag/blob/master/screenshots/dashboard.png?raw=true)
+![Enterprise Knowledge Intelligence Platform Dashboard](screenshots/dashboard.png)
 
 ### RAG Question Answering
-
-![RAG question answering with supporting sources](https://github.com/ramritheesh/enterprise-knowledge-rag/blob/master/screenshots/rag-answer.png?raw=true)
+![RAG Question Answering with Supporting Sources](screenshots/rag-answer.png)
 
 ### Knowledge Library
-
-![Knowledge library and document management](https://github.com/ramritheesh/enterprise-knowledge-rag/blob/master/screenshots/knowledge-library.png?raw=true)
+![Knowledge Library and Document Management](screenshots/knowledge-library.png)
 
 ### API Documentation
-
-![FastAPI Swagger API documentation](https://github.com/ramritheesh/enterprise-knowledge-rag/blob/master/screenshots/api-docs.png?raw=true)
-
----
-
-## System Architecture
-
-The application follows a full-stack architecture consisting of a React frontend, a FastAPI backend, a vector database, an embedding model, and a local language model.
-
-```mermaid
-flowchart TD
-    A[User] --> B[React Frontend]
-    B --> C[FastAPI Backend]
-
-    C --> D[Document Ingestion]
-    D --> E[Text Extraction]
-    E --> F[Text Chunking]
-    F --> G[Sentence Transformers]
-    G --> H[(ChromaDB)]
-
-    C --> I[Question Processing]
-    I --> J[Query Embedding]
-    J --> K[Semantic Retrieval]
-    H --> K
-    K --> L[Retrieved Context]
-    L --> M[Ollama - Qwen 2.5]
-    M --> N[Generated Answer]
-    N --> O[Answer and Sources]
-    O --> B
-```
-
-### Architecture Components
-
-| Component | Responsibility |
-|---|---|
-| React and Vite | User interface and frontend development server |
-| FastAPI | REST API, request validation, and application logic |
-| Document ingestion | Extracts text from supported file formats |
-| Sentence Transformers | Converts text into vector embeddings |
-| ChromaDB | Stores document vectors and supports similarity search |
-| Ollama | Runs the language model locally |
-| Qwen 2.5 | Generates answers using retrieved context |
-| Pytest | Automated testing |
-| Evaluation scripts | Measure retrieval and answer quality |
+![FastAPI Swagger API Documentation](screenshots/api-docs.png)
 
 ---
 
-## Technology Stack
+## Technology Stack & Project Structure
 
-| Category | Technologies |
-|---|---|
-| Programming language | Python |
-| Frontend | React.js, Vite, JavaScript, CSS |
-| Backend | FastAPI, Uvicorn |
-| LLM | Qwen 2.5 (0.5B model) |
-| LLM runtime | Ollama |
-| Embedding model | Sentence Transformers, `all-MiniLM-L6-v2` |
-| Vector database | ChromaDB |
-| Document processing | pypdf, python-docx |
-| API communication | REST APIs, JSON, multipart file upload |
-| Testing | Pytest |
-| Version control | Git, GitHub |
-
----
-
-## How It Works
-
-### Step 1: Document Upload
-
-The user uploads a PDF, DOCX, or TXT file through the frontend. The backend validates the file and processes its content.
-
-### Step 2: Text Extraction
-
-The application extracts readable text from the uploaded document using the appropriate document-processing library.
-
-### Step 3: Text Chunking
-
-The extracted text is divided into smaller, overlapping chunks. Chunking helps retrieve relevant sections without passing an entire lengthy document to the language model.
-
-### Step 4: Embedding Generation
-
-The Sentence Transformers model, `all-MiniLM-L6-v2`, converts each chunk into a numerical vector representing its semantic meaning.
-
-### Step 5: Vector Storage
-
-The document chunks, their embeddings, and associated metadata are stored in ChromaDB.
-
-### Step 6: User Question
-
-When the user asks a question, the backend processes the query and retrieves semantically relevant document chunks.
-
-### Step 7: Context-Based Answer Generation
-
-The retrieved passages are supplied as context to the Qwen 2.5 model running through Ollama. The model generates an answer based on the available context.
-
-### Step 8: Answer and Source Display
-
-The frontend displays the answer and supporting document passages, helping users understand where the retrieved information came from.
-
----
-
-## Project Structure
+- **Backend & RAG:** Python (`.python-version`), FastAPI, Uvicorn, Pydantic, ChromaDB, `sentence-transformers` (`all-MiniLM-L6-v2`), `pypdf`, `python-docx`, `requests`, Ollama (`qwen2.5:0.5b`)
+- **Frontend:** React `19.2`, Vite `8.3`, `oxlint`
+- **Testing & Evaluation:** `pytest` (in `tests/`), custom retrieval & answer evaluation scripts (`evaluate_retrieval.py`, `evaluate_answers.py`, `run_evaluation.py`)
 
 ```text
 enterprise-knowledge-rag/
-│
 ├── app/
-│   └── main.py
-│
-├── data/
-│   └── documents/
-│
-├── frontend/
-│   ├── src/
-│   │   ├── App.jsx
-│   │   ├── App.css
-│   │   ├── index.css
-│   │   └── main.jsx
-│   ├── package.json
-│   └── ...
-│
-├── reports/
-├── screenshots/
-│   ├── dashboard.png
-│   ├── rag-answer.png
-│   ├── knowledge-library.png
-│   └── api-docs.png
-│
-├── tests/
-├── run_evaluation.py
-├── evaluate_answers.py
-├── evaluate_retrieval.py
-├── test_ingestion.py
-├── test_vector_search.py
-├── .gitignore
+│   ├── main.py                              # FastAPI app (/health, /ask, /documents, /upload)
+│   ├── generation/
+│   │   └── answer.py                        # Hybrid retrieval dispatch, policy rules, Ollama client
+│   └── ingestion/
+│       ├── loader.py                        # TXT, PDF, DOCX extraction
+│       ├── chunker.py                       # Paragraph/sentence overlap chunker
+│       ├── hybrid_search.py                 # Keyword search & RRF (RRF_K = 60)
+│       ├── vector_store.py                  # ChromaDB setup (150/30 chunking) & hybrid search
+│       └── vector_store_backup.py           # Older backup copy
+├── data/documents/                          # Sample policy & upload test documents
+├── frontend/                                # React 19 + Vite UI
+├── reports/                                 # Saved JSON evaluation outputs
+├── screenshots/                             # Captured UI & Swagger screenshots
+├── tests/                                   # 4 pytest modules (30 test functions total)
+├── evaluate_retrieval.py                    # Hit@5 & MRR evaluator
+├── evaluate_answers.py                      # Fact-group & abstention evaluator
+├── run_evaluation.py                        # Combined evaluation runner
 └── README.md
 ```
 
 ---
 
-## Prerequisites
+## Setup & Installation
 
-Before running the application, install the following:
+> **Dependency File Limitation:** Neither `requirements.txt` nor `pyproject.toml` is committed in this repository; Python dependencies must be installed manually.
 
-- Python 3.12 or a compatible Python version supported by the project's dependencies.
-- Node.js and npm.
-- Git.
-- Ollama.
-- Sufficient disk space and memory for the embedding model and local language model.
+### Prerequisites
+- Python `3.12+` (`.python-version` committed in repo)
+- Node.js and `npm`
+- [Ollama](https://ollama.com/download) with `qwen2.5:0.5b` pulled
 
-Python 3.13.7 was used during development. If a dependency fails to install on your Python version, use a compatible Python release and create a fresh virtual environment.
-
----
-
-## Installation and Setup
-
-### 1. Clone the Repository
-
+### 1. Backend Environment Setup
 ```bash
 git clone https://github.com/ramritheesh/enterprise-knowledge-rag.git
 cd enterprise-knowledge-rag
-```
 
-### 2. Create a Python Virtual Environment
-
-On macOS or Linux:
-
-```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-```
-
-### 3. Install Backend Dependencies
-
-```bash
 pip install fastapi uvicorn python-multipart pypdf python-docx chromadb sentence-transformers requests pytest
 ```
 
-If the repository includes a `requirements.txt` file, install from it instead:
-
-```bash
-pip install -r requirements.txt
-```
-
-### 4. Install Ollama and Download the Model
-
-Download and install Ollama from [ollama.com/download](https://ollama.com/download), then run:
-
+### 2. Start Local Ollama (Terminal 1)
+Pull the local LLM and start Ollama in its own terminal (keep running at `http://localhost:11434`):
 ```bash
 ollama pull qwen2.5:0.5b
-ollama list
+ollama serve
 ```
 
-Ollama generally provides its local API at `http://localhost:11434`. Make sure Ollama is running before asking questions through the application.
-
-### 5. Start the Backend
-
-From the project root, activate the virtual environment if it is not already active and start FastAPI:
-
+### 3. Start the FastAPI Backend (Terminal 2)
+From the repository root:
 ```bash
 source .venv/bin/activate
 python -m uvicorn app.main:app --reload
 ```
+- Backend URL: `http://127.0.0.1:8000` (Swagger UI at `http://127.0.0.1:8000/docs`)
 
-Backend URL: `http://127.0.0.1:8000`  
-Interactive API documentation: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-
-Check backend health:
-
-```bash
-curl http://127.0.0.1:8000/health
-```
-
-Keep this terminal running.
-
-### 6. Install and Start the Frontend
-
-Open a new terminal and run:
-
+### 4. Start the Frontend (Terminal 3 — `enterprise-knowledge-rag/frontend`)
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-
-Open the local frontend URL shown by Vite, typically [http://localhost:5173](http://localhost:5173).
+- Frontend dev server runs at `http://localhost:5173` (allowed in `app/main.py` CORS config).
 
 ---
 
@@ -362,135 +146,63 @@ Open the local frontend URL shown by Vite, typically [http://localhost:5173](htt
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| GET | `/health` | Check backend health |
-| POST | `/ask` | Ask a question about indexed documents |
-| GET | `/documents` | List available documents and indexing status |
-| POST | `/upload` | Upload and index a document |
-| DELETE | `/documents/{filename}` | Delete a document |
+| `GET` | `/health` | Service health status |
+| `POST` | `/ask` | Run retrieval + answer pipeline (`question`, `top_k` in `1..5`) |
+| `GET` | `/documents` | List files in `data/documents/` and ChromaDB indexing state |
+| `POST` | `/upload` | Upload `.txt`, `.pdf`, or `.docx` (`<= 2 MB`) and index into ChromaDB |
+| `DELETE` | `/documents/{filename}` | Remove document from disk and delete its chunks from ChromaDB |
 
-### Ask a Question
-
+*Example query:*
 ```bash
 curl -X POST http://127.0.0.1:8000/ask \
   -H "Content-Type: application/json" \
-  -d '{
-    "question": "What is the leave policy?",
-    "top_k": 3
-  }'
+  -d '{"question": "How many annual leave days do employees receive?", "top_k": 3}'
 ```
-
-The response contains the generated answer and supporting source passages.
-
-### List Documents
-
-```bash
-curl http://127.0.0.1:8000/documents
-```
-
-### Upload a Document
-
-```bash
-curl -X POST http://127.0.0.1:8000/upload \
-  -F "file=@data/documents/Acme_Employee_Leave_Policy.docx"
-```
-
-Replace the example path with the path to a file that exists on your computer.
-
-### Delete a Document
-
-```bash
-curl -X DELETE \
-  http://127.0.0.1:8000/documents/Acme_Employee_Leave_Policy.docx
-```
-
-Use the exact filename returned by the document-listing endpoint.
 
 ---
 
-## Testing and Evaluation
+## Testing & Evaluation
 
-### Run Automated Tests
-
-From the project root, run:
+### Automated Test Suite
+The `tests/` directory contains **30 test functions** across four modules (`test_answer.py`: 6, `test_api.py`: 19, `test_hybrid_search.py`: 2, `test_vector_store_reliability.py`: 3), alongside two standalone legacy scripts (`test_ingestion.py`, `test_vector_search.py`).
 
 ```bash
-python -m pytest -q
+pytest -v
 ```
+*(Note: GitHub Actions CI is not configured, and the `pytest` suite was not executed locally during documentation review due to missing offline test dependencies; run locally after installing packages.)*
 
-The latest recorded development run completed with **27 passing tests**. This is a historical result; rerun the tests after installation or code changes to verify the current environment.
+### Saved Evaluation Reports (`reports/combined_evaluation_20261013T144421Z.json`)
+Committed evaluation outputs run against `Acme_Employee_Leave_Policy.docx` record:
 
-### Run Evaluation Scripts
+| Check Suite | Recorded Result |
+|---|---|
+| Retrieval Hit Rate@5 | `18 / 18` (`1.0`) |
+| Retrieval MRR@5 | `0.8426` |
+| Answer Quality | `13 / 13` (`1.0`) |
+| Abstention Checks | `2 / 2` (`1.0`) |
+| Combined Distinct Checks | `33 / 33` (`1.0`) |
 
+Run evaluators locally after indexing documents and starting Ollama:
 ```bash
 python evaluate_retrieval.py
 python evaluate_answers.py
 python run_evaluation.py
 ```
 
-### Previously Recorded Evaluation Results
-
-| Metric | Previously recorded result |
-|---|---:|
-| Retrieval Hit Rate@5 | 100% (18/18 queries) |
-| Mean Reciprocal Rank (MRR) | 0.8426 |
-| Answer evaluation | 100% (13/13 cases) |
-
-These figures are results from a previous development evaluation run, not independently verified benchmark claims. Results may vary with changes to the documents, evaluation dataset, retrieval settings, model, and code.
-
-- **Hit Rate@5:** The proportion of queries with a relevant result among the top five retrieved passages.
-- **Mean Reciprocal Rank (MRR):** Measures how highly the first relevant result appears in the ranking.
-- **Answer evaluation:** Measures performance against the criteria implemented in the project's evaluation script.
-
 ---
 
-## Security and Validation
+## Limitations & Known Issues
 
-The backend includes safeguards for document-management operations, including supported-extension validation, an upload size limit, filename sanitization, question and retrieval-parameter validation, local frontend CORS configuration, and error-handling for indexing and deletion operations.
-
-These safeguards are intended for a local development application. Before enterprise deployment, consider adding authentication, authorization, encrypted storage, audit logging, rate limiting, and stronger file-content validation.
-
----
-
-## Future Improvements
-
-- **Authentication and authorization:** Add secure login and role-based access control.
-- **Multi-user workspaces:** Separate documents and search results by user or organization.
-- **Advanced retrieval:** Experiment with hybrid keyword and vector search, reranking, and metadata filtering.
-- **Conversation memory:** Support follow-up questions while preserving relevant conversation context.
-- **Evaluation improvements:** Expand test datasets and add systematic retrieval and answer-quality metrics.
-- **Observability:** Add structured logs, latency tracking, and retrieval diagnostics.
-- **Deployment:** Containerize the application and deploy it with suitable production infrastructure.
-- **Document support:** Extend ingestion to additional formats and improve extraction from scanned PDFs.
-- **Enterprise security:** Add access policies, retention controls, and audit trails.
-
----
-
-## Learning Outcomes
-
-This project provided practical experience with:
-
-- Designing a Retrieval-Augmented Generation pipeline.
-- Understanding document ingestion, chunking, embeddings, and vector search.
-- Integrating a locally running LLM into a full-stack application.
-- Building REST APIs with FastAPI.
-- Connecting a React frontend to a Python backend.
-- Managing document uploads and indexing workflows.
-- Writing automated tests and evaluating retrieval performance.
-- Using Git and GitHub to manage and present a software project.
+- **Hardcoded Domain Rules:** `app/generation/answer.py` includes deterministic Python shortcuts tailored to `Acme_Employee_Leave_Policy.docx` (`_answer_from_explicit_policy`, `PARENTAL_LEAVE_ANSWER`, `REMOTE_WORK_ANSWER`), meaning evaluation metrics reflect those rule-assisted paths on the sample leave policy rather than zero-shot generalization across arbitrary enterprise corpora.
+- **No Dependency Lockfile:** No `requirements.txt` or `pyproject.toml` is present; package versions are unpinned.
+- **No Reranker:** Uses RRF fusion and distance thresholds without a cross-encoder reranker.
+- **Local Prototype Security:** No authentication, authorization, rate limiting, or OCR for scanned PDFs; CORS allows only `localhost:5173` / `127.0.0.1:5173`.
+- **Unreconciled Scratch Files & Branch Naming:** Backup/debug artifacts (`vector_store_backup.py`, `answer_test_backup.txt`, `debug_retrieval.py`, `debug_search.py`, `diagnose_retrieval.py`, `RAG_Second_Test.txt`, root `Acme_Employee_Leave_Policy.pdf`) remain committed, and the default branch is `master`.
+- **License:** No standard `LICENSE` file is committed (`README` footer previously included a copyright line only).
 
 ---
 
 ## Author
 
 **Ram Ritheesh**
-
-- **GitHub Profile:** [github.com/ramritheesh](https://github.com/ramritheesh)
-- **Project Repository:** [Enterprise Knowledge Intelligence Platform (RAG)](https://github.com/ramritheesh/enterprise-knowledge-rag)
-
-Feel free to explore the repository, review the implementation, and connect through my GitHub profile.
-
----
-
-## License
-
-Copyright (c) 2026 Ram Ritheesh
+- GitHub: [github.com/ramritheesh](https://github.com/ramritheesh)
